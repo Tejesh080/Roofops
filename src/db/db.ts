@@ -6,8 +6,26 @@ import pg from 'pg';
 export interface Db {
   readonly kind: 'pglite' | 'postgres';
   exec(sql: string): Promise<void>;
-  query<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>;
+  /**
+   * Rows of `sql`. With `{ oneStatement: true }` the text must be exactly one statement (Postgres's extended protocol;
+   * PGlite's query always is): a second one, such as the `update` in `commit; update …`, is refused before anything runs.
+   */
+  query<T = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { oneStatement?: boolean }): Promise<T[]>;
   close(): Promise<void>;
+}
+
+/**
+ * One statement inside a READ ONLY transaction that is always rolled back. It cannot write, and, being one statement,
+ * it cannot end the transaction and write after it. scripts/sql.ts --read-only runs hosted queries through this
+ * without approval (docs/master-plan.md), so this is the guarantee that approval rests on.
+ */
+export async function queryReadOnly<T = Record<string, unknown>>(db: Db, sql: string): Promise<T[]> {
+  await db.exec('begin transaction read only');
+  try {
+    return await db.query<T>(sql, [], { oneStatement: true });
+  } finally {
+    await db.exec('rollback').catch(() => undefined);
+  }
 }
 
 export async function withTransaction<T>(db: Db, fn: () => Promise<T>): Promise<T> {
@@ -54,8 +72,10 @@ export async function openPostgres(connectionString: string, tls?: PostgresTls):
   return {
     kind: 'postgres',
     exec: async (sql) => { await client.query(sql); },
-    query: async <T>(sql: string, params: unknown[] = []) =>
-      (await client.query(sql, params)).rows as T[],
+    // Without params node-postgres uses the simple protocol, which runs every statement in the text; 'extended' runs
+    // exactly one (pg supports queryMode; @types/pg does not declare it yet).
+    query: async <T>(sql: string, params: unknown[] = [], opts?: { oneStatement?: boolean }) =>
+      (await client.query((opts?.oneStatement ? { text: sql, values: params, queryMode: 'extended' } : { text: sql, values: params }) as pg.QueryConfig)).rows as T[],
     close: () => client.end(),
   };
 }

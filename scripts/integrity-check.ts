@@ -5,14 +5,14 @@
  * Prints PASS / FAIL / WARNING per rule, grouped by entity. Exit code 1 if any rule FAILs.
  */
 import { openPostgres } from '../src/db/db.js';
-import { hostedDbConfig, hostedTarget, loadLocalEnv } from '../src/config/env.js';
+import { hostedDbConfig, hostedTarget, loadLocalEnv, localDatabaseUrl } from '../src/config/env.js';
 
 const local = process.argv.includes('--local');
 const target = hostedTarget(process.argv);
 let db;
 if (local) {
   loadLocalEnv();
-  db = await openPostgres(process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/roofops');
+  db = await openPostgres(localDatabaseUrl());
 } else {
   const cfg = hostedDbConfig(target);
   db = await openPostgres(cfg.url, cfg.caPem ? { caPem: cfg.caPem } : undefined);

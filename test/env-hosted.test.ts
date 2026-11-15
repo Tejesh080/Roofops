@@ -12,7 +12,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { HOSTED_ONLY_KEYS, confirmHostedWrite, credentialFile, hostedDbConfig, hostedEnvDir, hostedTarget, loadLocalEnv, supabaseProjectRef } from '../src/config/env.ts';
+import { HOSTED_ONLY_KEYS, LOCAL_DATABASE_URL, confirmHostedWrite, credentialFile, hostedDbConfig, hostedEnvDir, hostedTarget, loadLocalEnv, localDatabaseUrl, supabaseProjectRef } from '../src/config/env.ts';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const TSX = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url));
@@ -22,6 +22,8 @@ const POOLER = `postgresql://postgres.${REF}:pw@aws-0-ap-southeast-2.pooler.supa
 const CLOSED = 'postgresql://postgres.zzzzzzzzzzzzzzzzzzzz:not-a-password@127.0.0.1:9/postgres';
 /** The staging env file for the script tests: another project (its ref is the host, localhost), also on a closed port. */
 const STAGING_CLOSED = 'postgresql://postgres.yyyyyyyyyyyyyyyyyyyy:not-a-password@localhost:9/postgres';
+/** A DATABASE_URL that is not on this computer (.invalid never resolves, so nothing could reach it anyway). */
+const REMOTE = 'postgresql://postgres:s3cret-pw@db.remote.invalid:5432/postgres';
 
 const message = (f: () => unknown): string => {
   try { f(); } catch (e) { return (e as Error).message; }
@@ -182,6 +184,21 @@ describe('confirmHostedWrite', () => {
   });
 });
 
+describe('local commands use only a database on this computer (DATABASE_URL)', () => {
+  it('default to the Docker database, and accept a local host', () => {
+    expect(localDatabaseUrl({})).toBe(LOCAL_DATABASE_URL);
+    expect(localDatabaseUrl({ DATABASE_URL: '' })).toBe(LOCAL_DATABASE_URL);
+    for (const h of ['127.0.0.1', 'localhost']) expect(localDatabaseUrl({ DATABASE_URL: `postgresql://u:p@${h}:5433/x` })).toContain(`@${h}:`);
+  });
+  it('refuse any other host, naming it and never the password', () => {
+    for (const url of [REMOTE, POOLER]) {
+      const m = message(() => localDatabaseUrl({ DATABASE_URL: url }));
+      expect(m).toMatch(/^LOCAL_DB_REQUIRED: DATABASE_URL points at .*(remote\.invalid|pooler\.supabase\.com)/);
+      expect(m).not.toMatch(/s3cret-pw|:pw@/);
+    }
+  });
+});
+
 describe.concurrent('the CLIs: every hosted write needs --confirm, no read does', () => {
   let cwd: string;
   let envDir: string;
@@ -197,9 +214,9 @@ describe.concurrent('the CLIs: every hosted write needs --confirm, no read does'
     rmSync(envDir, { recursive: true, force: true });
   });
 
-  const run = (script: string, args: string[], dir?: string) => new Promise<{ status: number | null; stderr: string }>((done) => {
+  const run = (script: string, args: string[], dir?: string, extra: Record<string, string> = {}) => new Promise<{ status: number | null; stderr: string }>((done) => {
     const drop: string[] = [...HOSTED_ONLY_KEYS, 'DATABASE_URL', 'SUPABASE_CA_CERT', 'TEST_DATABASE_URL'];
-    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !drop.includes(k))), ROOFOPS_ENV_DIR: dir ?? envDir };
+    const env = { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !drop.includes(k))), ROOFOPS_ENV_DIR: dir ?? envDir, ...extra };
     const p = spawn(process.execPath, [TSX, join(ROOT, 'scripts', script), ...args], { cwd, env, windowsHide: true });
     let stderr = '';
     p.stderr.on('data', (d: Buffer) => { stderr += d.toString(); });
@@ -279,6 +296,26 @@ describe.concurrent('the CLIs: every hosted write needs --confirm, no read does'
     ['reissue.ts', ['status', '--invoice', 'INV-2026-0004', '--hosted']],
     ['demo.ts', ['status']],
   ];
+  // The commands that run without --confirm against DATABASE_URL. A hosted URL left there is refused before connecting.
+  const LOCAL_ONLY: [string, string[]][] = [
+    ['db-load.ts', []],
+    ['db-load.ts', ['--reset']],
+    ['staff.ts', ['add-employee', 'EMP-101', '--name', 'Test Person', '--email', 'test@example.com', '--role', 'VIEWER', '--local']],
+    ['integrity-check.ts', ['--local']],
+    ['reissue.ts', ['status', '--invoice', 'INV-2026-0004']],
+  ];
+  it.each(LOCAL_ONLY)('%s %j refuses a DATABASE_URL that is not on this computer, without printing its password', async (script, args) => {
+    const r = await run(script, args, undefined, { DATABASE_URL: REMOTE });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/LOCAL_DB_REQUIRED|local-only/);
+    expect(r.stderr).not.toContain('s3cret-pw');
+  }, 120_000);
+  it.each(LOCAL_ONLY)('%s %j still runs against a local DATABASE_URL', async (script, args) => {
+    const r = await run(script, args, undefined, { DATABASE_URL: 'postgresql://postgres:postgres@127.0.0.1:9/roofops' });
+    expect(r.status).not.toBe(0);                         // the closed port, after the check
+    expect(r.stderr).not.toMatch(/LOCAL_DB_REQUIRED|local-only/);
+  }, 120_000);
+
   it.each(READS)('%s %j needs no --confirm', async (script, args) => {
     const r = await run(script, args);
     expect(r.status).not.toBe(0);                         // the closed port

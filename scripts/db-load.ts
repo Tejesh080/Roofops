@@ -1,5 +1,6 @@
 /**
- * npm run db:load                 migrate + import data/normalised into local DATABASE_URL (idempotent)
+ * npm run db:load                 migrate + import data/normalised into local DATABASE_URL (idempotent; a DATABASE_URL
+ *                                 that is not on this computer is refused)
  * npm run db:reset                drop and rebuild the local schema first (local only)
  * npm run db:load -- --hosted --confirm <project-ref>
  *                                 same, against the hosted Supabase database (SUPABASE_DB_URL in ~/.roofops/hosted.env)
@@ -9,7 +10,7 @@
 import { openPostgres } from '../src/db/db.js';
 import { migrate } from '../src/db/migrate.js';
 import { importBundle } from '../src/import/importer.js';
-import { confirmHostedWrite, describeUrl, hostedDbConfig, hostedTarget } from '../src/config/env.js';
+import { confirmHostedWrite, describeUrl, hostedDbConfig, hostedTarget, localDatabaseUrl } from '../src/config/env.js';
 
 const target = process.argv.includes('--hosted') || process.argv.includes('--staging') ? hostedTarget(process.argv) : undefined;
 const reset = process.argv.includes('--reset');
@@ -21,10 +22,10 @@ if (target) {
   url = cfg.url; caPem = cfg.caPem;
   console.log(`target: ${target.toUpperCase()} ${describeUrl(url)} (TLS ${cfg.verified ? 'verified against SUPABASE_CA_CERT' : 'encrypted, certificate NOT verified: set SUPABASE_CA_CERT'})`);
 } else {
-  url = process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:54322/roofops';
+  url = localDatabaseUrl();   // a hosted DATABASE_URL is refused: hosted needs --hosted --confirm
   console.log(`target: local ${describeUrl(url)}`);
 }
-if (reset && (target || !['127.0.0.1', 'localhost', '::1'].includes(new URL(url).hostname))) {
+if (reset && target) {
   console.error('Refusing --reset against a non-local database');
   process.exit(1);
 }

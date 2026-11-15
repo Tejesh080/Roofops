@@ -110,6 +110,23 @@ export function describeUrl(u: string): string {
   return `${url.hostname}:${url.port || '(default)'}${url.pathname}`;
 }
 
+/** The local Docker database (docker-compose.yml). */
+export const LOCAL_DATABASE_URL = 'postgresql://postgres:postgres@127.0.0.1:54322/roofops';
+
+/**
+ * The database a local command uses: DATABASE_URL, else the Docker one. Only this computer is accepted. These commands
+ * run without --confirm, so a hosted URL left in DATABASE_URL must stop them before they connect: otherwise
+ * `npm run db:load` would migrate production unasked. The error names the host, never the password.
+ */
+export function localDatabaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const url = env.DATABASE_URL || LOCAL_DATABASE_URL;
+  if (!['127.0.0.1', 'localhost', '::1'].includes(new URL(url).hostname)) {
+    throw new Error(`LOCAL_DB_REQUIRED: DATABASE_URL points at ${describeUrl(url)}, not this computer. Local commands use only a local `
+      + 'database; a hosted run is --hosted --confirm <Supabase project ref>');
+  }
+  return url;
+}
+
 export interface HostedDbConfig { url: string; caPem?: string; verified: boolean }
 
 /**

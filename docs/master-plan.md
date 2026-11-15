@@ -126,6 +126,12 @@ The five failure modes most likely to hurt a person using the software, and the 
 - [ ] **Step 5c: ✍️ Owner, recommended:** in Claude Code permissions, an `ask` rule for any command containing `--confirm` and a `deny` rule for reading `~/.roofops/**`, so the agent never sees the values and every hosted write asks you even in auto mode.
 - [ ] **Step 6: Verify read path:** `npm run integrity:check` runs and reports (0 FAIL expected); `npm run db:load -- --hosted` without `--confirm` refuses.
 - [x] **Step 7: Commit** `Hosted credentials live outside the repo; hosted writes need --confirm <ref>`.
+- [x] **Step 8: Close the gaps the 15 Nov review found** (its items 1, 5 and 6):
+  - `sql --read-only` runs exactly one statement (`queryReadOnly` in `src/db/db.ts`), so `commit; update …` can no longer end the read-only transaction and write unconfirmed.
+  - `db-load`, `staff --local` and `integrity-check --local` refuse a `DATABASE_URL` that is not on this computer (`localDatabaseUrl`).
+  - `backup:hosted` hands pg_dump libpq variables, so the password is on no command line.
+  - `docker-compose.yml` publishes Postgres on 127.0.0.1 only.
+  - Tests: `test/local-safety.test.ts`; `test/env-hosted.test.ts` and `test/backup-hosted.test.ts` extended.
 
 **Done when:** no hosted credential exists under `D:\Claude\roofops`; the read-only checks still run; a hosted write cannot start without the project ref typed by a person.
 

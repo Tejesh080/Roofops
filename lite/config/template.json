@@ -58,6 +58,7 @@
   "leadIntake": {
     "webhookPath": "<client>-lite/lead",
     "dedupeWindowDays": 30,
+    "maxAcknowledgementsPerDay": 30,
     "sms": "Hi {firstName}, thanks for contacting {businessName} about {service}. We'll call you within one business day. Reply STOP to opt out.",
     "emailSubject": "We've received your enquiry - {businessName}",
     "email": "Hi {firstName},\n\nThanks for contacting {businessName} about {service}. We'll be in touch within one business day.\n\n{signoff}",

@@ -75,9 +75,18 @@ needs an upgraded account with the business's own number.
 ## Unsubscribe
 
 - Every review and marketing template must say "Reply STOP"; the build refuses one that does not.
-- A reply of STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, OPT OUT, OPTOUT or REMOVE (configurable) does three
-  things **at once**: ticks Opted Out, sets Opted Out At, and clears Marketing Opt-In. This is well within 5 working
-  days.
+- **A reply that asks for no more messages** does three things **at once**: ticks Opted Out, sets Opted Out At, and
+  clears Marketing Opt-In. This is well within 5 working days. The Spam Act honours any message to that effect, so Lite
+  reads each sentence of the reply. It is an opt-out when a sentence is:
+  - one of the opt-out words, with only polite words around it ("STOP", "Cancel.", "Please stop", "Stop it thanks").
+    The words are STOP, STOPALL, UNSUBSCRIBE, CANCEL, END, QUIT, OPT OUT, OPTOUT and REMOVE (configurable);
+  - UNSUBSCRIBE, OPT OUT or STOPALL, anywhere;
+  - STOP followed by a word for messages ("Please stop texting me", "can you stop sending these");
+  - a plain request ("don't text me", "no more messages", "remove me", "take me off", "leave me alone").
+
+  A word that only starts a sentence about the job is not an opt-out: "End of the month suits", "Cancel Tuesday, can
+  you do Wed?", "Can you stop by?". Those are logged as replies and reopen the enquiry, so staff read them. If a reply
+  reads as an opt-out to you but Lite did not treat it as one, tick Opted Out on the contact.
 - **Who STOP opts out.** It applies to every contact with that number, including duplicate records of the same person.
   It also applies to every contact Lite has messaged at that number before, so a number changed in the CRM since
   cannot make a STOP go unheard. It may opt out more than one record; it never opts out too few.

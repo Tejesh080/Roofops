@@ -85,9 +85,11 @@ const phoneFormula = (n) => { const d = formulaText(n); return "OR({Phone Normal
  * other number on file. A different number on file is not merged by a web form: messages never follow it to another phone. */
 const pickContact = (list, phone, email) => list.find((c) => phone && normPhone((c.fields || {}).Phone) === phone)
   || list.find((c) => email && normEmail((c.fields || {}).Email) === email && (!phone || !normPhone((c.fields || {}).Phone))) || null;
-const firstNameOf = (n) => clean(n).split(/\\s+/)[0] || 'there';
+/** A first name fit to go into a message: the first word, if it is a name (letters, apostrophes and hyphens; at most 30).
+ * The form is public, so anything else (a link, a number, a sentence) is never sent from the business's number: ''. */
+const nameWord = (s) => { const w = clean(s).split(/\\s+/)[0] || ''; return /^\\p{L}[\\p{L}\\p{M}'’-]{0,29}$/u.test(w) ? w : ''; };
 const render = (tpl, v) => String(tpl).replace(/\\{(\\w+)\\}/g, (m, k) => (v[k] == null ? m : String(v[k])));
-const vars = (contact, job) => ({ firstName: contact['First Name'] || firstNameOf(contact.Name), businessName: CFG.business.name, businessPhone: CFG.business.phone,
+const vars = (contact, job) => ({ firstName: nameWord(contact['First Name']) || nameWord(contact.Name) || 'there', businessName: CFG.business.name, businessPhone: CFG.business.phone,
   signoff: CFG.business.signoff, service: (job && job.Service) || ('your ' + CFG.business.trade + ' job'), reviewUrl: CFG.reviews.googleReviewUrl });
 /** An Airtable answer, or an Error that fails the execution (n8n records it; nothing is marked done). */
 const records = (r, step) => {
@@ -102,6 +104,30 @@ const allRecords = (items, step) => {
   const last = items.length ? items[items.length - 1].json : null;
   if (last && last.body && last.body.offset) throw new Error(step + ': more than ' + out.length + ' records; the list could not be read completely');
   return out;
+};
+/**
+ * Whether a reply asks for no more messages (the Spam Act honours any message to that effect). Each sentence or clause
+ * counts on its own, so an opt-out word that merely starts a sentence about the job does not: "End of the month suits",
+ * "Cancel Tuesday, can you do Wed?", "Can you stop by?". It is an opt-out when a clause is
+ *   - an opt-out word (replies.optOutKeywords) and polite filler only: "STOP", "Cancel.", "Please stop", "Stop it thanks";
+ *   - UNSUBSCRIBE, OPT OUT or STOPALL, anywhere;
+ *   - STOP followed by a word for messages: "Please stop texting me", "can you stop sending these";
+ *   - a plain request: "don't text me", "no more messages", "remove me", "take me off", "leave me alone".
+ */
+const asksToStop = (text) => {
+  const FILLER = ['PLEASE', 'PLS', 'PLZ', 'THANKS', 'THANK', 'YOU', 'THX', 'TY', 'NOW', 'MATE', 'OK', 'OKAY', 'IT', 'ME', 'ALL', 'THIS', 'THESE', 'THEM'];
+  const MEDIA = ['TEXT', 'TEXTS', 'TEXTING', 'MESSAGE', 'MESSAGES', 'MESSAGING', 'MSG', 'MSGS', 'SMS', 'CONTACT', 'CONTACTING', 'SEND', 'SENDING', 'SPAM', 'SPAMMING', 'EMAIL', 'EMAILS', 'EMAILING'];
+  const keys = CFG.replies.optOutKeywords.map((k) => clean(k).toUpperCase());
+  return String(text == null ? '' : text).toUpperCase().split(/[.,!?;:\\n\\r]+/).some((clause) => {
+    const w = clause.replace(/[^A-Z ]/g, ' ').split(' ').filter(Boolean);
+    const s = ' ' + w.join(' ') + ' ';
+    const core = w.filter((x) => FILLER.indexOf(x) < 0).join(' ');
+    if (core && keys.indexOf(core) >= 0) return true;
+    if (/ (UNSUBSCRIBE|OPTOUT|OPT OUT|STOPALL|STOP ALL) /.test(s)) return true;
+    const i = w.indexOf('STOP');
+    if (i >= 0 && w.slice(i + 1).some((x) => MEDIA.indexOf(x) >= 0)) return true;
+    return / (NO MORE|DON T|DONT|DO NOT|NEVER) (TEXT|TEXTS|TEXTING|MESSAGE|MESSAGES|MSG|SMS|CONTACT|EMAIL|EMAILS) | REMOVE ME | TAKE ME OFF | LEAVE ME ALONE /.test(s);
+  });
 };
 /** Twilio sends SMS only; the test sink also simulates email. */
 const CHANNELS = CFG.messaging.mode === 'twilio' ? ['SMS'] : ['SMS', 'Email'];

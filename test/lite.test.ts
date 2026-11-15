@@ -115,13 +115,13 @@ describe('A. lead intake creates the CRM records (test sink)', () => {
     expect(String(c.fields['Consent Wording'])).toBe(`${config.consent.wording.service} [SMS, email]\n${config.consent.wording.reviews} [reviews]`);
     expect(Date.now() - Date.parse(String(c.fields['Consent Recorded At']))).toBeLessThan(60_000);
     const j = at.all('jobs').find((x) => (x.fields.Contact as string[])[0] === c.id)!;
-    expect(j.fields).toMatchObject({ Stage: 'Contacted', Service: 'roof leak repair', Source: 'Website', 'Invoice Status': 'Not Invoiced' });
+    expect(j.fields).toMatchObject({ Stage: 'Contacted', Service: 'Roof leak repair', Source: 'Website', 'Invoice Status': 'Not Invoiced' });   // the configured spelling
     expect(at.get('properties', (j.fields.Property as string[])[0]!)!.fields).toMatchObject({ Address: '7 Coral Demo Court', Contact: [c.id] });
     const m = messages('Lead Follow-Up');
     expect(m).toHaveLength(1);
     expect(m[0]).toMatchObject({ Status: 'Simulated Sent', Purpose: 'Operational', Channel: 'SMS', To: '0400000201', Provider: 'lite-test-sink', Attempts: 1 });
     expect(String(m[0]!['Provider Message ID'])).toMatch(/^SIM/);
-    expect(String(m[0]!.Body)).toMatch(/^Hi Emma, thanks for contacting Harbourside Roofing \(Lite demo\) about roof leak repair/);
+    expect(String(m[0]!.Body)).toMatch(/^Hi Emma, thanks for contacting Harbourside Roofing \(Lite demo\) about Roof leak repair/);
   });
 
   it('C (test sink). The same person again (same email, or the same phone written as +61): no second contact, job or message', () => {
@@ -671,10 +671,10 @@ describe('H. a new client is installed from its config alone (no workflow source
     expect(calls.filter((c) => c.method === 'PATCH').map((c) => JSON.parse(c.body!) as unknown)).toEqual([{ name: 'Lite Jobs' }]);   // the back-link the workflows read
     const a = new FakeAirtable(base.airtable.baseId, base.airtable.tables); seed(a);
     const t = new FakeTwilio(base.messaging.twilio!.accountSid);
-    const r = runWebhook(x['lead-follow-up'], route(t, a.http), lead({ phone: '0491 570 156', name: 'ZZ Lite Demo New Client Lead' })).response!;
+    const r = runWebhook(x['lead-follow-up'], route(t, a.http), lead({ phone: '0491 570 156', name: 'ZZ Lite Demo New Client Lead', service: 'blocked drain' })).response!;
     expect(r).toMatchObject({ status: 200, body: { stage: 'Contacted', acknowledgement: { status: 'Sent' } } });
     expect(t.sent.map((m) => [m.to, m.from])).toEqual([['+61491570156', '+61491570006']]);
-    expect(t.sent[0]!.body).toMatch(/^Hi Emma, thanks for contacting ZZ Example Plumbing \(test client\) about roof leak repair\. A plumber will call you today\./);
+    expect(t.sent[0]!.body).toMatch(/^Hi Emma, thanks for contacting ZZ Example Plumbing \(test client\) about Blocked drain\. A plumber will call you today\./);
     expect(a.requests.every((q) => q.url.startsWith(`https://api.airtable.com/v0/${base.airtable.baseId}/Plumbing%20`))).toBe(true);
   });
 
@@ -1252,5 +1252,90 @@ describe('Monitor heartbeat: a missed ping means n8n or Monitor stopped (master 
     fresh();
     const down = runSchedule(beat.monitor, (req) => { if (req.url === BEAT) throw new Error('getaddrinfo ENOTFOUND hc-ping.example.test'); return at.http(req); });
     expect(down.run.executed).toEqual(expect.arrayContaining(['Heartbeat', 'Find Message Problems', 'Plan Health', 'Plan Retries']));
+  });
+});
+
+describe('Review of 15 Nov, items 7-9: the form cannot choose the words, an opt-out is read by sentence, a message resends once', () => {
+  beforeAll(async () => { if (!(twf as Wfs | undefined)) twf = await buildAll(TW, 'twilio'); }, 60_000);
+  const tpatch = (id: string, fields: R) => tat.http({ method: 'PATCH',
+    url: `https://api.airtable.com/v0/${TW.airtable.baseId}/${encodeURIComponent(TW.airtable.tables.messages)}`, query: {}, body: { records: [{ id, fields }] } });
+  const person = (n: string, o: R = {}) => lead({ name: `ZZ Lite Demo Test ${n}`, first_name: 'Sam', phone: `0400 000 ${n}`, email: `test${n}@example.test`, ...o });
+  const to = (n: string) => tw.sent.filter((m) => m.to === `+61400000${n}`);
+  const contactOf = (n: string) => tat.all('contacts').find((c) => c.fields['Phone Normalized'] === `0400000${n}`)!;
+  const jobOf = (n: string) => tat.all('jobs').find((j) => (j.fields.Contact as string[] | undefined)?.[0] === contactOf(n).id)!.fields;
+  const ackOf = (n: string) => tlog().find((x) => String(x['Dedupe Key']).startsWith(`lead-ack:0400000${n}:${today()}:`))!;
+
+  it('7. only a configured service and a first name that is a name reach the text; anything else stays in the enquiry for staff', () => {
+    tfresh();
+    expect(tpost(person('303', { name: 'www.evil.example.test claim your $500', first_name: 'http://evil.example.test/claim',
+      service: 'FREE PRIZE: reply YES at evil.example.test' }))).toMatchObject({ body: { acknowledgement: { status: 'Sent' } } });
+    expect(to('303')).toHaveLength(1);
+    expect(to('303')[0]!.body).toMatch(/^Hi there, thanks for contacting ZZ Example Plumbing \(test client\) about your plumbing job\./);
+    expect(to('303')[0]!.body).not.toMatch(/evil|prize|\$500|claim/i);
+    expect(contactOf('303').fields['First Name']).toBeUndefined();
+    expect(jobOf('303').Service).toBeUndefined();
+    expect(jobOf('303')['Enquiry Message']).toBe('Service asked for: FREE PRIZE: reply YES at evil.example.test');   // kept for staff, word for word
+    // A listed service, however it is typed, goes out in its configured spelling; an accented, hyphenated name is a name.
+    tpost(person('304', { first_name: 'Zoë-Anne', service: 'HOT WATER' }));
+    expect(to('304')[0]!.body).toMatch(/^Hi Zoë-Anne, thanks for contacting ZZ Example Plumbing \(test client\) about Hot water\./);
+    expect(jobOf('304').Service).toBe('Hot water');
+  });
+
+  it('7. past leadIntake.maxAcknowledgementsPerDay (30 by default) a lead is saved but not texted, and stays a New Lead for staff to call', () => {
+    tfresh();
+    const row = (k: string, status: string) => tat.insert('messages', { 'Log Ref': `LM-ZZ-${k.slice(9, 25)}`, Workflow: 'Lead Follow-Up', Purpose: 'Operational', Channel: 'SMS',
+      To: '0400900000', Status: status, 'Dedupe Key': k, 'Demo Data': true });
+    const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+    for (let k = 0; k < 29; k++) row(`lead-ack:04009${String(k).padStart(5, '0')}:${today()}:zz`, k % 2 ? 'Sent' : 'Delivered');
+    for (let k = 0; k < 5; k++) row(`lead-ack:04008${String(k).padStart(5, '0')}:${yesterday}:zz`, 'Sent');            // another day
+    for (let k = 0; k < 5; k++) row(`lead-ack:04007${String(k).padStart(5, '0')}:${today()}:zz:skipped`, 'Skipped');    // never went out
+    expect(tpost(person('305'))).toMatchObject({ body: { stage: 'Contacted', acknowledgement: { status: 'Sent' } } });   // the 30th today
+    expect(tpost(person('121'))).toMatchObject({ body: { stage: 'New Lead', acknowledgement: { status: 'Skipped',
+      reason: 'not sent: 30 acknowledgements already went out today, the most allowed (leadIntake.maxAcknowledgementsPerDay 30); the form may be being misused. Call this lead' } } });
+    expect(to('121')).toHaveLength(0);
+    expect(jobOf('121').Stage).toBe('New Lead');                                            // so Monitor raises it as a Stuck Lead
+    const bad = structuredClone(TW); bad.leadIntake.maxAcknowledgementsPerDay = 0;
+    expect(configProblems(bad)).toContain('leadIntake.maxAcknowledgementsPerDay must be a whole number from 1 to 100');
+  });
+
+  it('9. a message resends once: ticked again after its resend it sends nothing and names the resend; a resend that failed is retried from its own row', () => {
+    tfresh();
+    tw.rules.set('+61400000131', 'invalid');
+    tpost(person('131'));
+    const orig = ackOf('131');
+    expect(orig).toMatchObject({ Status: 'Failed', 'Error Code': '21211' });
+    tpatch(orig.id, { 'Retry Requested': true });                                           // the number is still wrong: the resend fails too
+    expect(monitor()).toMatchObject({ retried: 1, resend_failed: 1 });
+    const first = tlog().find((x) => x['Retry Of'] === orig['Log Ref'])!;
+    expect(first).toMatchObject({ Status: 'Failed', 'Error Code': '21211' });
+    tpatch(orig.id, { 'Retry Requested': true });                                           // the original again: it has a resend
+    expect(monitor()).toMatchObject({ retry_requests: 1, retried: 0, resent: 0 });
+    expect(tlog().find((x) => x.id === orig.id)).toMatchObject({ 'Retry Requested': false,
+      Reason: `not retried: it was already resent as ${String(first['Log Ref'])} (Failed). If that one failed too, tick Retry Requested on it instead` });
+    tpatch(first.id, { To: '0400000132', 'Retry Requested': true });                       // fixed and ticked on the resend's own row
+    expect(monitor()).toMatchObject({ retried: 1, resent: 1 });
+    expect(to('132')).toHaveLength(1);
+    // The review's case: after a resend went out, ticking the original (or the failed resend) again sends no second copy.
+    tpatch(orig.id, { 'Retry Requested': true }); tpatch(first.id, { 'Retry Requested': true });
+    expect(monitor()).toMatchObject({ retry_requests: 2, retried: 0, resent: 0 });
+    expect(to('132')).toHaveLength(1);
+    expect(to('131')).toHaveLength(0);
+  });
+});
+
+describe('Review of 15 Nov, item 8: an opt-out is read by sentence (test sink)', () => {
+  beforeAll(fresh);
+
+  it('8. a reply asking for no more messages opts out however it is worded; an opt-out word that only starts a sentence about the job does not', () => {
+    const optedOut = (text: string) => (post('inbound-replies', { from: '0400 999 901', text }).body as R).opted_out;
+    const stop = ['STOP', ' stop ', 'Stop!', 'Please stop', 'Stop it thanks', 'STOP texting me', 'Please stop texting me', 'Can you stop sending these',
+      'unsubscribe me please', 'UNSUBSCRIBE', 'Opt out', 'End', 'Cancel.', 'Stop. We went with someone else', 'Don\'t text me again', 'No more messages thanks',
+      'Remove me', 'Thanks for the quote. STOP', 'stop all'];
+    const keep = ['End of the month suits', 'Cancel Tuesday, can you do Wed?', 'Can you stop by on Tuesday?', 'The leak won\'t stop', 'It stopped raining, come today?',
+      'Quit worrying, all good', 'Remove the old gutters too', 'Yes please call me', 'Ok thanks'];
+    expect(stop.filter((t) => optedOut(t) !== true)).toEqual([]);
+    expect(keep.filter((t) => optedOut(t) !== false)).toEqual([]);
+    const bad = structuredClone(config); bad.replies.optOutKeywords = [...bad.replies.optOutKeywords, 'opt-out'];
+    expect(configProblems(bad)).toContain('replies.optOutKeywords must be words in capitals, letters and single spaces only (e.g. "OPT OUT"): a reply is matched on its letters');
   });
 });

@@ -45,6 +45,9 @@ only with proof that it did not arrive:
 - **Twilio reports it failed or undelivered**, asked by its own Message SID. If Twilio says it went, the row is
   corrected instead.
 
+A message is resent once. The original stays Failed (its history); ticking it again sends nothing and names its
+resend. If the resend failed too, fix the cause and tick Retry Requested on the resend's own row.
+
 Anything else is held, not resent, and raised as an alert: an Unknown message, a status changed by hand, a SID Twilio
 cannot find, or Twilio not answering. A message Twilio does not list is never taken as proof that it failed. Opted-out
 contacts and 21610 errors are never resent either.

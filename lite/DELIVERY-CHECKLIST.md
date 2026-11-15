@@ -17,7 +17,7 @@ This list covers what must be true before, at and after handover to a trade busi
 
 ## 2. Release gate (installer, before client work)
 
-- [ ] `npm run check` passes: lint, typecheck and every test (Lite: 70 in `test/lite.test.ts`).
+- [ ] `npm run check` passes: lint, typecheck and every test (Lite: 76 in `test/lite.test.ts`).
 - [ ] The client config builds with no errors.
 - [ ] The local demo report reads correctly: `npx tsx lite/demo/run-demo.ts lite/config/<client>.local.json lite/demo/output-<client>`.
 - [ ] `git status` shows no `*.local.json`, no `lite/dist/*.local/` and no `.env.local`. The diff contains no Account SID,
@@ -27,6 +27,9 @@ This list covers what must be true before, at and after handover to a trade busi
 ## 3. Decisions the client signs off
 
 - [ ] Message wording and consent wording: form, acknowledgement, review request, reactivation.
+- [ ] The service list (`leadIntake.services`): the only service names a text can contain. Anything else typed into the
+      form stays in the enquiry for staff, so the public form cannot choose what the business's number says.
+- [ ] The daily acknowledgement cap (`leadIntake.maxAcknowledgementsPerDay`, 30 unless set): well above a normal day's leads.
 - [ ] Review consent: `express` (Australian default) or `service`.
 - [ ] Alert texts: the operator mobile, and how often Monitor runs.
 - [ ] **Twilio:**
@@ -112,6 +115,10 @@ This list covers what must be true before, at and after handover to a trade busi
 - SMS only. Email is simulated in test-sink mode.
 - Each look-up reads up to 100 records: about 100 open enquiries or finished jobs waiting for a review at one time.
 - Two copies of one form at the same moment can create two records. Only one SMS is sent.
+- After the daily acknowledgement cap, new leads are saved but not texted. They stay New Leads, so Monitor raises them
+  as Stuck Leads for staff to call. Two forms at the very same moment can each be texted just past the cap.
+- A text says "Hi there" when the form's first name is not a name (a link, a number, other words), and "your <trade>
+  job" when its service is not on the list.
 - Lite v1 never re-subscribes a number that replied STOP: its Opt-Out row keeps it suppressed. If the person asks to
   hear from the business again, contact them outside Lite.
 - **On n8n Starter:**

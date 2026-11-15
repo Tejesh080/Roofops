@@ -4,7 +4,8 @@ import { workflow, node, trigger, ifElse, expr } from '@n8n/workflow-sdk';
 // [Lite] Instant Lead Follow-Up. A website form (lite/dist/<client>/lead-form.html, or any system) POSTs a lead to the
 // webhook. It is validated, de-duplicated against the CRM (same email or phone with an open enquiry inside the window),
 // saved as Contact (with the consent given, its source, time and wording) + Property + Job (Stage New Lead), and
-// acknowledged once by SMS (or email in test-sink mode) if the person consented. The acknowledgement goes through the
+// acknowledged once by SMS (or email in test-sink mode) if the person consented, and while today's acknowledgements are
+// under leadIntake.maxAcknowledgementsPerDay. Only configured services and real first names reach the text. The acknowledgement goes through the
 // shared send pipeline: logged first, sent at most once per enquiry per day (a double-clicked form sends one message;
 // a different enquiry from the same person gets its own), and the job moves to Contacted when it went out. The caller
 // gets a JSON answer.
@@ -33,9 +34,15 @@ const by = [consent.sms ? 'SMS' : '', consent.email ? 'email' : ''].filter(Boole
 const wording = [by.length ? CFG.consent.wording.service + ' [' + by.join(', ') + ']' : '', consent.reviews ? CFG.consent.wording.reviews + ' [reviews]' : '',
   consent.marketing ? CFG.consent.wording.marketing + ' [marketing]' : ''].filter(Boolean);
 const contactConds = [email ? "LOWER({Email})='" + formulaText(email) + "'" : '', phone ? phoneFormula(phone) : ''].filter(Boolean);
+// The form is public and its words go out from the business's number, so only text the business wrote, or a name that
+// is a name, ever reaches a message: a service from leadIntake.services (in its configured spelling) and a first name
+// that is letters only. A service that is not on the list stays in the enquiry message for staff, word for word.
+const asked = clean(b.service).slice(0, 120);
+const service = (CFG.leadIntake.services || []).find((s) => s.toLowerCase() === asked.toLowerCase()) || '';
+const message = [asked && !service ? 'Service asked for: ' + asked : '', clean(b.message).slice(0, 2000)].filter(Boolean).join('\\n');
 return [{ json: { ok: true,
-  lead: { name: name, firstName: clean(b.first_name).slice(0, 60) || firstNameOf(name), email: email, phone: phone, suburb: clean(b.suburb).slice(0, 80), address: clean(b.address).slice(0, 200),
-    postcode: clean(b.postcode).slice(0, 10), service: clean(b.service).slice(0, 120), message: clean(b.message).slice(0, 2000), source: source,
+  lead: { name: name, firstName: nameWord(b.first_name) || nameWord(name), email: email, phone: phone, suburb: clean(b.suburb).slice(0, 80), address: clean(b.address).slice(0, 200),
+    postcode: clean(b.postcode).slice(0, 10), service: service, message: message, source: source,
     consent: consent, consentWording: wording.join('\\n'), consentSource: CFG.consent.formName + ' (' + (clean(b.source_url).slice(0, 200) || CFG.leadIntake.webhookPath) + ')',
     preferred: clean(b.preferred_channel).toLowerCase() === 'email' ? 'Email' : 'SMS', demo: yes(b.demo) },
   contactFormula: contactConds.length > 1 ? 'OR(' + contactConds.join(',') + ')' : contactConds[0] } }];`);
@@ -69,7 +76,8 @@ const given = { 'Consent SMS': C.sms, 'Consent Email': C.email, 'Review Opt-In':
 const evidence = L.consentWording ? { 'Consent Source': L.consentSource, 'Consent Recorded At': iso(NOW), 'Consent Wording': L.consentWording } : {};
 let write = null;
 if (!contact) {
-  const fields = Object.assign({ Name: L.name, 'First Name': L.firstName, Source: L.source, 'Preferred Channel': L.preferred, 'Demo Data': L.demo }, given, evidence);
+  const fields = Object.assign({ Name: L.name, Source: L.source, 'Preferred Channel': L.preferred, 'Demo Data': L.demo }, given, evidence);
+  if (L.firstName) fields['First Name'] = L.firstName;
   if (L.email) fields.Email = L.email;
   if (L.phone) { fields.Phone = L.phone; fields['Phone Normalized'] = L.phone; }
   if (L.suburb) fields.Suburb = L.suburb;
@@ -128,15 +136,24 @@ const fields = { 'Job Ref': ref, Contact: [c.contact.id], Stage: 'New Lead', Sou
 if (prop) fields.Property = [prop.id];
 if (L.service) fields.Service = L.service;
 if (L.message) fields['Enquiry Message'] = L.message;
-return [{ json: { ref: ref, request: { typecast: false, records: [{ fields: fields }] } } }];`);
+// Today's acknowledgements (their keys carry the date), for the daily cap in Plan Acknowledgement. Skipped rows did not go out.
+const ackFormula = "AND(FIND('lead-ack:',{Dedupe Key})=1,FIND(':" + iso(NOW).slice(0, 10) + ":',{Dedupe Key})>0,{Status}!='Skipped')";
+return [{ json: { ref: ref, ackFormula: ackFormula, request: { typecast: false, records: [{ fields: fields }] } } }];`);
 const createJob = airtableWrite('Create Job', 'POST', T.jobs);
+const findAcks = airtableList('Find Acknowledgements Today', T.messages, "{{ $('Job Request').first().json.ackFormula }}");
 const plan = code('Plan Acknowledgement', `
-const job = records($input.first().json, 'create job')[0];
+const job = records($('Create Job').first().json, 'create job')[0];
+const sentToday = records($input.first().json, 'find acknowledgements today').length;
+const cap = CFG.leadIntake.maxAcknowledgementsPerDay || 30;
 const contact = $('Contact Ready').first().json.contact; const cf = contact.fields || {};
 const L = $('Validate Lead').first().json.lead;
 const v = vars(cf, job.fields || {});
 const ch = channelFor(cf);
-const why = permission(cf, 'Operational') || ch.skip;
+// A public form can be used to text strangers: past the daily cap the lead is saved but not texted (it stays a New
+// Lead, so Monitor raises it as a Stuck Lead and staff call). One page of Airtable (100) is enough: the cap is at most 100.
+const capped = sentToday >= cap ? 'not sent: ' + sentToday + ' acknowledgements already went out today, the most allowed (leadIntake.maxAcknowledgementsPerDay '
+  + cap + '); the form may be being misused. Call this lead' : null;
+const why = permission(cf, 'Operational') || ch.skip || capped;
 // One acknowledgement per enquiry per day: the same form sent twice at once still sends one message (and the copy's job
 // is marked Lost as a duplicate). A different enquiry from the same person (another service, message or address) is its
 // own: its own acknowledgement, its job kept. The enquiry's fingerprint (FNV-1a) is part of the key.
@@ -170,6 +187,6 @@ let w = workflow('roofops-lite-lead-follow-up', '[Lite] Instant Lead Follow-Up')
       .onFalse(needWrite.onTrue(saveContact.to(contactReady)).onFalse(contactReady))))
     .onFalse(rejected))
   .add(contactReady).to(hasAddress.onTrue(createProperty.to(jobRequest)).onFalse(jobRequest))
-  .add(jobRequest).to(createJob).to(plan).to(send.chain);
+  .add(jobRequest).to(createJob).to(findAcks).to(plan).to(send.chain);
 for (const [from, to] of send.links) w = w.add(from).to(to);
 export default w.add(buildResponse).to(respondAccepted);

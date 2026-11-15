@@ -23,7 +23,12 @@ export interface LiteConfig {
     reviewRequests: 'express' | 'service';
     wording: { service: string; reviews: string; marketing: string };
   };
-  leadIntake: { webhookPath: string; dedupeWindowDays: number; services?: string[]; sms: string; emailSubject: string; email: string };
+  /**
+   * services: the only service names a message may contain (the form offers them; any other value stays in the enquiry).
+   * maxAcknowledgementsPerDay (1-100, default 30): past it a lead is saved but not texted, so a public form cannot be
+   * used to text strangers in bulk.
+   */
+  leadIntake: { webhookPath: string; dedupeWindowDays: number; services?: string[]; maxAcknowledgementsPerDay?: number; sms: string; emailSubject: string; email: string };
   reviews: { googleReviewUrl: string; delayDays: number; maxPerRun: number; sms: string; emailSubject: string; email: string };
   reactivation: { inactivityDays: number; cooldownDays: number; maxPerRun: number; stages: string[]; sms: string; emailSubject: string; email: string };
   replies: { webhookPath: string; optOutKeywords: string[] };
@@ -133,6 +138,8 @@ export function configProblems(input: LiteConfig | Incomplete<LiteConfig>): stri
   for (const k of ['service', 'reviews', 'marketing'] as const) text(c.consent?.wording?.[k], `consent.wording.${k}`);
 
   text(c.leadIntake?.webhookPath, 'leadIntake.webhookPath'); pos(c.leadIntake?.dedupeWindowDays, 'leadIntake.dedupeWindowDays');
+  const cap = c.leadIntake?.maxAcknowledgementsPerDay;
+  if (cap != null && (!Number.isInteger(cap) || cap < 1 || cap > 100)) p.push('leadIntake.maxAcknowledgementsPerDay must be a whole number from 1 to 100');
   for (const k of ['sms', 'email', 'emailSubject'] as const) { text(c.leadIntake?.[k], `leadIntake.${k}`); text(c.reviews?.[k], `reviews.${k}`); text(c.reactivation?.[k], `reactivation.${k}`); }
   if (!/^https:\/\/\S+$/.test(c.reviews?.googleReviewUrl ?? '')) p.push('reviews.googleReviewUrl must be an https URL');
   if (!(c.reviews?.sms ?? '').includes('{reviewUrl}') || !(c.reviews?.email ?? '').includes('{reviewUrl}')) p.push('review templates must contain {reviewUrl}');
@@ -148,6 +155,7 @@ export function configProblems(input: LiteConfig | Incomplete<LiteConfig>): stri
   text(c.replies?.webhookPath, 'replies.webhookPath');
   const words = c.replies?.optOutKeywords;
   if (!Array.isArray(words) || !['STOP', 'UNSUBSCRIBE'].every((w) => words.includes(w))) p.push('replies.optOutKeywords must include STOP and UNSUBSCRIBE');
+  else if (words.some((w) => typeof w !== 'string' || !/^[A-Z]+( [A-Z]+)*$/.test(w))) p.push('replies.optOutKeywords must be words in capitals, letters and single spaces only (e.g. "OPT OUT"): a reply is matched on its letters');
   if (typeof c.monitoring?.everyHours !== 'number' || c.monitoring.everyHours < 1 || c.monitoring.everyHours > 24) p.push('monitoring.everyHours must be 1 to 24');
   pos(c.monitoring?.stuckSendingMinutes, 'monitoring.stuckSendingMinutes'); pos(c.monitoring?.staleLeadHours, 'monitoring.staleLeadHours');
   if (c.monitoring?.operatorPhone && !E164.test(c.monitoring.operatorPhone)) p.push('monitoring.operatorPhone must be an E.164 number, or null');

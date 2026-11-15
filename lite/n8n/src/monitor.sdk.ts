@@ -11,8 +11,8 @@ import { workflow, node, trigger, ifElse, expr } from '@n8n/workflow-sdk';
 //   sent, the row is corrected and nothing is resent. Without a SID, a message Twilio has to the same number since the
 //   attempt may be this one: nothing is sent or linked, a person checks. A Failed message is otherwise sent again once,
 //   through the same reserve-and-confirm pipeline, so two runs cannot both resend it. An Unknown one is never resent by
-//   itself (a person sets it Failed to send it again). Opted-out contacts, Twilio "unsubscribed" (21610) errors and
-//   messages that cannot be checked are never resent.
+//   itself (a person sets it Failed to send it again). Opted-out contacts, Twilio "unsubscribed" (21610) errors,
+//   messages that cannot be checked and messages already resent (their resend is retried instead) are never resent.
 // - New alerts can also be texted to the operator (monitoring.operatorPhone).
 
 const failed = trigger({ type: 'n8n-nodes-base.errorTrigger', version: 1, config: { name: 'Workflow Failed', parameters: {} }, output: [{ execution: {}, workflow: {} }] });
@@ -33,14 +33,19 @@ const retry = msgs.filter((m) => (m.fields || {})['Retry Requested']);
 const anyOf = (list) => (list.length ? 'OR(' + list.map((i) => "RECORD_ID()='" + formulaText(i) + "'").join(',') + ')' : 'FALSE()');
 const ids = Array.from(new Set(retry.map((m) => ((m.fields || {}).Contact || [])[0]).filter(Boolean)));
 const jobIds = Array.from(new Set(retry.map((m) => ((m.fields || {}).Job || [])[0]).filter(Boolean)));
-return [{ json: { formula: anyOf(ids), jobFormula: anyOf(jobIds) } }];`);
+// Resends made earlier of the messages ticked now (their Retry Of is the message's Log Ref).
+const refs = retry.map((m) => clean((m.fields || {})['Log Ref']) || m.id);
+const resendFormula = refs.length ? 'OR(' + refs.map((r) => "{Retry Of}='" + formulaText(r) + "'").join(',') + ')' : 'FALSE()';
+return [{ json: { formula: anyOf(ids), jobFormula: anyOf(jobIds), resendFormula: resendFormula } }];`);
 const findContacts = airtableList('Find Retry Contacts', T.contacts, '{{ $json.formula }}');
 // The current stage of the jobs being retried: a message's CRM updates never move a job backwards.
 const findRetryJobs = airtableList('Find Retry Jobs', T.jobs, "{{ $('Retry Contacts Formula').first().json.jobFormula }}");
+const findResends = airtableListAll('Find Earlier Resends', T.messages, "{{ $('Retry Contacts Formula').first().json.resendFormula }}");
 const findJobs = airtableList('Find Stale Jobs', T.jobs, "OR({Stage}='New Lead',AND({Stage}='Completed',{Completed At}=BLANK()))");
 const planHealth = code('Plan Health', `
 const msgs = records($('Find Message Problems').first().json, 'find message problems');
 const contacts = {}; records($('Find Retry Contacts').first().json, 'find retry contacts').forEach((c) => { contacts[c.id] = c; });
+const resends = allRecords($('Find Earlier Resends').all(), 'find earlier resends');
 const jobs = records($input.first().json, 'find stale jobs');
 const M = CFG.monitoring; const alerts = []; const updates = []; const retries = [];
 const summary = { problem_messages: msgs.length, stuck_sending: 0, failed: 0, unknown: 0, retry_requests: 0, retry_held: 0, stale_leads: 0, completed_at_recorded: 0 };
@@ -60,7 +65,12 @@ for (const m of msgs) {
     summary.retry_requests++;
     const c = contacts[(f.Contact || [])[0]];
     let why = null;
+    // A message resends once. The original stays Failed (its history), so a second tick on it would send a second copy;
+    // a resend that failed too is retried from its own row.
+    const resent = resends.filter((x) => clean((x.fields || {})['Retry Of']) === ref && ATTEMPTED.indexOf((x.fields || {}).Status) >= 0);
     if (status !== 'Failed' && status !== 'Unknown') why = 'not retried: the message is ' + status;
+    else if (resent.length) why = 'not retried: it was already resent as ' + resent.map((x) => (x.fields['Log Ref'] || x.id) + ' (' + x.fields.Status + ')').join(', ')
+      + '. If that one failed too, tick Retry Requested on it instead';
     else if (f['Error Code'] === '21610') why = 'not retried: the person unsubscribed from this number (Twilio 21610)';
     else if (!c) why = 'not retried: the message has no contact whose permission can be checked';
     else if (CHANNELS.indexOf(f.Channel) < 0 || (f.Channel === 'SMS' && !normPhone(f.To))) why = 'not retried: no usable ' + (f.Channel || 'channel');
@@ -187,7 +197,7 @@ let w = workflow('roofops-lite-monitor', '[Lite] Monitor')
   .add(failed).to(failureAlert).to(alertKeys)
   .add(every).to(findProblems)
   .add(manual).to(findProblems)
-  .add(findProblems).to(contactFormula).to(findContacts).to(findRetryJobs).to(findJobs).to(planHealth).to(alertKeys)
+  .add(findProblems).to(contactFormula).to(findContacts).to(findRetryJobs).to(findResends).to(findJobs).to(planHealth).to(alertKeys)
   .add(alertKeys).to(anyKeys.onTrue(findAlerts.to(newAlerts)).onFalse(newAlerts))
   .add(newAlerts).to(anyNew.onTrue(saveAlerts.to(operatorMessage)).onFalse(operatorMessage))
   .add(operatorMessage).to(notify.onTrue(alertOperator.to(retryChecks)).onFalse(retryChecks));

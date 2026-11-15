@@ -5,8 +5,9 @@ import { workflow, node, trigger, ifElse, expr } from '@n8n/workflow-sdk';
 // first: the X-Twilio-Signature (HMAC-SHA1 of the URL and parameters with the Auth Token from an n8n Variable), or n8n
 // Basic Auth, or n8n Header Auth (sent by a relay that checked the signature), and the Account SID. A refused request
 // changes nothing; one refused by n8n's Basic or Header Auth does not even start an execution.
-// - A reply: STOP (or another opt-out word) marks the contact Opted Out, removes marketing permission and is logged as
-//   Opt-Out; no Lite workflow messages them again. START is logged for staff (no automatic re-subscribe). Any other reply
+// - A reply that asks for no more messages ("STOP", "please stop texting me", "unsubscribe"; see asksToStop, which reads
+//   each sentence, so "End of the month suits" is not one) marks the contact Opted Out, removes marketing permission and
+//   is logged as Opt-Out; no Lite workflow messages them again. START is logged for staff (no automatic re-subscribe). Any other reply
 //   is logged as Received and brings the person's open enquiry back to life (Last Activity now; a New Lead becomes Contacted).
 // - A delivery receipt: the message's log row becomes Delivered or Failed (with Twilio's error code); a Twilio
 //   "unsubscribed" error opts the contact out.
@@ -129,7 +130,7 @@ const senders = allRecords($('Find Sender').all(), 'find sender');
 const contact = pickContact(senders, R.phone, R.email) || senders[0] || null;
 const jobs = records($input.first().json, 'find sender jobs');
 const words = R.text.toUpperCase().replace(/[^A-Z ]/g, ' ').split(' ').filter(Boolean).join(' ');
-const optOut = CFG.replies.optOutKeywords.some((k) => words === k || words.indexOf(k + ' ') === 0);
+const optOut = asksToStop(R.text);
 const optIn = !optOut && (words === 'START' || words === 'UNSTOP');
 const recent = (x) => Date.parse((x.fields || {})['Lead Received At'] || '') || 0;
 const open = jobs.filter((j) => ['Paid', 'Lost', 'Completed', 'Invoiced'].indexOf((j.fields || {}).Stage) < 0).sort((a, b) => recent(b) - recent(a));

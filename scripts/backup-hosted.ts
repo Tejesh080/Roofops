@@ -4,7 +4,8 @@
  *
  * The release runbooks' procedure (ops/ac13b-deployment-runbook.md §3 B1), as one command: pg_dump runs inside the local
  * Postgres 17 container (ROOFOPS_PG_CONTAINER, default roofops-postgres) with schema public, custom format, no owner and
- * TLS required. The connection URL reaches the container as an environment variable, never as a command-line argument.
+ * TLS required. The connection reaches pg_dump as libpq environment variables (PGHOST, PGPASSWORD, …), never as a
+ * command-line argument of docker or of pg_dump, so no process list shows the password.
  * pg_restore --list must read the dump back before it is kept. Output: <dir>/weekly-<stamp>.dump and its .sha256, readable
  * by the owner only; <dir> is ROOFOPS_BACKUP_DIR, else ~/roofops-backups, never inside the repository. Then
  * HEARTBEAT_WEEKLY_BACKUP_URL (hosted.env), when set, is called, so a week without a backup raises an alert. Read-only on
@@ -39,12 +40,27 @@ export function backupName(now: Date): string {
   return `weekly-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.dump`;
 }
 
-/** TLS is required for a remote database; a local one (a rehearsal) is left as it is. */
-export function withSslRequire(url: string): string {
+/** URL parameters that pg_dump also reads from the environment. Any other parameter is refused, never silently dropped. */
+const PG_PARAMS: Record<string, string> = { sslmode: 'PGSSLMODE', connect_timeout: 'PGCONNECT_TIMEOUT', application_name: 'PGAPPNAME', options: 'PGOPTIONS' };
+
+/**
+ * The connection URL as libpq environment variables (PGHOST, PGUSER, PGPASSWORD, …). pg_dump reads them itself, so the
+ * URL and its password never appear in any process's arguments, where a process list would show them. TLS is required
+ * for a remote database; a local one (a rehearsal) is left as it is.
+ */
+export function pgEnv(url: string): Record<string, string> {
   const u = new URL(url);
-  if (['127.0.0.1', 'localhost', '::1'].includes(u.hostname) || u.searchParams.has('sslmode')) return url;
-  u.searchParams.set('sslmode', 'require');
-  return u.toString();
+  const env: Record<string, string> = {
+    PGHOST: u.hostname, PGPORT: u.port || '5432', PGUSER: decodeURIComponent(u.username),
+    PGPASSWORD: decodeURIComponent(u.password), PGDATABASE: decodeURIComponent(u.pathname.slice(1)) || 'postgres',
+  };
+  for (const [k, v] of u.searchParams) {
+    const name = PG_PARAMS[k];
+    if (!name) throw new Error(`BACKUP_FAILED: the connection URL has a parameter pg_dump is not given here: ${k}`);
+    env[name] = v;
+  }
+  if (!env.PGSSLMODE && !['127.0.0.1', 'localhost', '::1'].includes(u.hostname)) env.PGSSLMODE = 'require';
+  return env;
 }
 
 export async function runBackup(url: string, opts: { dir: string; container: string; now: Date; heartbeat?: string }, deps: BackupDeps): Promise<BackupResult> {
@@ -57,8 +73,10 @@ export async function runBackup(url: string, opts: { dir: string; container: str
     return r;
   };
   try {
-    docker(['exec', '-e', 'PGURL', opts.container, 'sh', '-c', `pg_dump "$PGURL" --schema=public --format=custom --no-owner --file=${inside}`],
-      { PGURL: withSslRequire(url) }, 'pg_dump');
+    // `-e NAME` with no value: docker copies the value from its own environment, so it is on no command line either.
+    const env = pgEnv(url);
+    docker(['exec', ...Object.keys(env).flatMap((k) => ['-e', k]), opts.container, 'pg_dump', '--schema=public', '--format=custom', '--no-owner', `--file=${inside}`],
+      env, 'pg_dump');
     const list = docker(['exec', opts.container, 'pg_restore', '--list', inside], undefined, 'pg_restore --list').stdout;
     const tableData = list.split('\n').filter((l) => / TABLE DATA /.test(l)).length;
     if (tableData === 0) throw new Error('BACKUP_FAILED: pg_restore --list found no TABLE DATA entries');

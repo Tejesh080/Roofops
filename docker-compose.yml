@@ -10,7 +10,8 @@ services:
       POSTGRES_DB: roofops
       TZ: Australia/Brisbane
     ports:
-      - "54322:5432"
+      # This computer only: the password is the well-known default, and hosted backups pass through this container.
+      - "127.0.0.1:54322:5432"
     volumes:
       - roofops-pgdata:/var/lib/postgresql/data
     healthcheck:

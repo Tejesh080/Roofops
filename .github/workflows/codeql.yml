@@ -40,4 +40,5 @@ jobs:
           # This repository is private and code scanning is not enabled.
           # Generate the analysis locally without requesting a SARIF upload.
           upload: false
+          upload-database: false
           category: /language:${{ matrix.language }}
